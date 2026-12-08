@@ -38,6 +38,7 @@ canvas{image-rendering:pixelated;background:#000;aspect-ratio:160/144;max-width:
   <div class="btn" id="select">SELECT</div><div class="btn" id="start">START</div>
  </div>
 </div>
+<div id="fpsbox" style="position:fixed;top:6px;left:8px;z-index:6;font:12px monospace;color:#8f8;background:#0008;padding:2px 6px;border-radius:6px;display:none">-- fps</div>
 <div id="menubtn" onclick="showMenu()">☰ Menu</div>
 <div id="menu">
  <h1>GB Emu</h1>
@@ -45,6 +46,14 @@ canvas{image-rendering:pixelated;background:#000;aspect-ratio:160/144;max-width:
  <input type="file" id="rom" accept=".gb,.gbc,.bin" style="display:none">
  <button id="resume" style="display:none" onclick="hideMenu()">▶ Riprendi</button>
  <button id="savebtn" style="display:none" onclick="doSave()">💾 Salva stato</button>
+ <div id="opts" style="display:flex;flex-direction:column;gap:8px;width:240px;font-size:14px">
+  <label style="padding:8px 14px;min-width:0;display:flex;justify-content:space-between;align-items:center">Audio <input type="checkbox" id="optaudio" style="width:22px;height:22px"></label>
+  <label style="padding:8px 14px;min-width:0;display:flex;justify-content:space-between;align-items:center">Salta frame
+   <select id="optskip" style="font-size:15px"><option value="0">no</option><option value="1">1</option><option value="2">2</option></select></label>
+  <label style="padding:8px 14px;min-width:0;display:flex;justify-content:space-between;align-items:center">Mostra FPS <input type="checkbox" id="optfps" style="width:22px;height:22px"></label>
+  <button onclick="applyOpts()" style="padding:10px;min-width:0;font-size:14px">⚙ Applica (riavvia l'app)</button>
+ </div>
+ <button id="lastrom" style="display:none" onclick="loadLast()">⏩ Ultima ROM</button>
  <button onclick="$('cheatbox').style.display='flex';$('menu').style.display='none'">🎮 Trucchi (GameShark)</button>
  <small id="status">Nessuna ROM caricata. Le ROM non sono incluse nell'app.</small>
 </div>
@@ -63,14 +72,21 @@ const canvas=$('screen');
 const KEYS={up:'UP',down:'DOWN',left:'LEFT',right:'RIGHT',a:'A',b:'B',select:'SELECT',start:'START'};
 const state={UP:false,DOWN:false,LEFT:false,RIGHT:false,A:false,B:false,SELECT:false,START:false};
 let loaded=false,ready=false;
+const SET=JSON.parse(localStorage.getItem('gbsettings')||'{"audio":true,"skip":0,"fps":false}');
+function saveSet(){localStorage.setItem('gbsettings',JSON.stringify(SET))}
 function push(){ if(ready) try{WB.setJoypadState(Object.assign({},state));}catch(e){} }
 function bindBtn(id){
-  const el=$(id),k=KEYS[id],touches=new Set();
-  const set=v=>{state[k]=v;el.classList.toggle('on',v);push();if(v&&navigator.vibrate)navigator.vibrate(8)};
-  el.addEventListener('pointerdown',e=>{e.preventDefault();el.setPointerCapture(e.pointerId);touches.add(e.pointerId);set(true)});
-  const up=e=>{touches.delete(e.pointerId);if(!touches.size)set(false)};
+  const el=$(id),k=KEYS[id],touches=new Set();let t0=0,rel=null;
+  const set=v=>{state[k]=v;el.classList.toggle('on',v);push()};
+  const MINHOLD=90; // ms: un tocco breve deve durare abbastanza da essere visto dal gioco
+  el.addEventListener('pointerdown',e=>{e.preventDefault();if(rel){clearTimeout(rel);rel=null}
+    try{el.setPointerCapture(e.pointerId)}catch(_){} touches.add(e.pointerId);t0=performance.now();set(true);firstGesture()});
+  const up=e=>{touches.delete(e.pointerId);if(touches.size)return;
+    const wait=Math.max(0,MINHOLD-(performance.now()-t0));
+    if(wait>0){rel=setTimeout(()=>{rel=null;set(false)},wait)}else set(false)};
   el.addEventListener('pointerup',up);el.addEventListener('pointercancel',up);
 }
+let gestured=false;function firstGesture(){if(gestured)return;gestured=true;try{WB.resumeAudioContext()}catch(e){}}
 Object.keys(KEYS).forEach(bindBtn);
 // keyboard (for testing / external pads)
 const KM={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',z:'b',x:'a',Enter:'start',Backspace:'select'};
@@ -85,35 +101,42 @@ async function doSave(silent){
   try{ await WB.saveState(); if(!silent) setStatus('Stato salvato.'); }catch(e){ if(!silent) setStatus('Salvataggio non riuscito: '+e); }
 }
 async function init(){
-  await WB.config({
+  let ov={};try{ov=JSON.parse(decodeURIComponent(location.hash.slice(1))||'{}')}catch(e){}
+  await WB.config(Object.assign({
     headless:false, useGbcWhenAvailable:true, isGbcColorizationEnabled:true,
-    isAudioEnabled:true, frameSkip:0, audioBatchProcessing:true, timersBatchProcessing:false,
+    isAudioEnabled:SET.audio, frameSkip:SET.skip, audioBatchProcessing:true, timersBatchProcessing:false,
     audioAccumulateSamples:true, graphicsBatchProcessing:false, graphicsDisableScanlineRendering:false,
     tileRendering:true, tileCaching:true, gameboyFPSCap:60, updateGraphicsCallback:false,
     maxNumberOfAutoSaveStates:1, enableDefaultJoypad:false, isGbcEnhancementsEnabled:true
-  }, canvas);
+  },ov), canvas);
   ready=true;
 }
 $('rom').addEventListener('change',async ev=>{
   const f=ev.target.files[0]; if(!f) return;
   setStatus('Caricamento '+f.name+'…');
-  try{
-    if(!ready) await init();
-    if(loaded){ try{await WB.pause()}catch(e){} }
-    const buf=new Uint8Array(await f.arrayBuffer());
-    await WB.loadROM(buf);
-    await WB.play();
-    loaded=true; push();
-    try{ // ripristina l'ultimo salvataggio automatico se presente
-      const ss=await WB.getSaveStates();
-      if(ss&&ss.length){ss.sort((a,b)=>(a.date||0)-(b.date||0)); await WB.loadState(ss[ss.length-1]); await WB.play();}
-    }catch(e){}
-    $('resume').style.display='';$('savebtn').style.display='';
-    $('menu').style.display='none';
-    window.__loadedName=f.name;
-  }catch(e){ setStatus('Errore: '+e); }
+  try{ const buf=new Uint8Array(await f.arrayBuffer()); idbSet('last',{name:f.name,buf});
+    await startRom(buf,f.name); }catch(e){ setStatus('Errore: '+e); }
   ev.target.value='';
 });
+$('optaudio').checked=SET.audio;$('optskip').value=String(SET.skip);$('optfps').checked=SET.fps;
+$('fpsbox').style.display=SET.fps?'block':'none';
+function applyOpts(){SET.audio=$('optaudio').checked;SET.skip=+$('optskip').value;SET.fps=$('optfps').checked;saveSet();
+  sessionStorage.setItem('autolast','1');location.reload();}
+setInterval(()=>{if(SET.fps&&loaded)try{$('fpsbox').textContent=WB.getFPS()+' fps'}catch(e){}},1000);
+// ultima ROM in IndexedDB
+const idbp=new Promise(res=>{const r=indexedDB.open('gbemu',1);r.onupgradeneeded=()=>r.result.createObjectStore('rom');r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)});
+async function idbGet(k){const d=await idbp;if(!d)return null;return new Promise(r=>{const q=d.transaction('rom').objectStore('rom').get(k);q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)})}
+async function idbSet(k,v){const d=await idbp;if(!d)return;return new Promise(r=>{const q=d.transaction('rom','readwrite').objectStore('rom').put(v,k);q.onsuccess=q.onerror=()=>r()})}
+async function startRom(buf,name){
+  if(!ready) await init();
+  if(loaded){ try{await WB.pause()}catch(e){} }
+  await WB.loadROM(buf); await WB.play(); loaded=true; push();
+  try{const ss=await WB.getSaveStates(); if(ss&&ss.length){ss.sort((a,b)=>(a.date||0)-(b.date||0)); await WB.loadState(ss[ss.length-1]); await WB.play();}}catch(e){}
+  $('resume').style.display='';$('savebtn').style.display='';$('menu').style.display='none';
+}
+async function loadLast(){const r=await idbGet('last');if(!r)return;setStatus('Caricamento '+r.name+'…');try{await startRom(r.buf,r.name)}catch(e){setStatus('Errore: '+e)}}
+idbGet('last').then(r=>{if(r){$('lastrom').style.display='';$('lastrom').textContent='⏩ Ultima ROM: '+r.name;
+  if(sessionStorage.getItem('autolast')==='1'){sessionStorage.removeItem('autolast');loadLast();}}});
 let cheatList=[];
 function parseCheats(txt){
   const out=[];
