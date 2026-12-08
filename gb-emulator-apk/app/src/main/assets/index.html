@@ -45,7 +45,15 @@ canvas{image-rendering:pixelated;background:#000;aspect-ratio:160/144;max-width:
  <input type="file" id="rom" accept=".gb,.gbc,.bin" style="display:none">
  <button id="resume" style="display:none" onclick="hideMenu()">▶ Riprendi</button>
  <button id="savebtn" style="display:none" onclick="doSave()">💾 Salva stato</button>
+ <button onclick="$('cheatbox').style.display='flex';$('menu').style.display='none'">🎮 Trucchi (GameShark)</button>
  <small id="status">Nessuna ROM caricata. Le ROM non sono incluse nell'app.</small>
+</div>
+<div id="cheatbox" style="display:none;position:fixed;inset:0;background:#000e;z-index:20;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px">
+ <h2 style="margin:0">Trucchi GameShark</h2>
+ <small>Un codice per riga, formato 01VVLLHH (8 cifre). Esempio: 01FF5CD3</small>
+ <textarea id="cheattext" rows="8" style="width:100%;max-width:320px;background:#222;color:#fff;border:1px solid #666;border-radius:8px;font-family:monospace;font-size:15px;touch-action:auto;user-select:text;-webkit-user-select:text"></textarea>
+ <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="cheaton" checked style="width:20px;height:20px"> Trucchi attivi</label>
+ <button style="background:#4a4a8a;color:#fff;border:0;border-radius:10px;padding:12px 26px;font-size:16px" onclick="saveCheats()">✔ Salva e chiudi</button>
 </div>
 <script src="wasmboy.js"></script>
 <script>
@@ -106,5 +114,31 @@ $('rom').addEventListener('change',async ev=>{
   }catch(e){ setStatus('Errore: '+e); }
   ev.target.value='';
 });
+let cheatList=[];
+function parseCheats(txt){
+  const out=[];
+  txt.split(/\n/).forEach(l=>{const m=l.replace(/[\s-]/g,'').match(/^([0-9a-fA-F]{8})/); if(!m) return;
+    const h=m[1]; const val=parseInt(h.substr(2,2),16), addr=parseInt(h.substr(6,2)+h.substr(4,2),16);
+    if(addr>=0xA000) out.push({addr,val}); });
+  return out;
+}
+function saveCheats(){
+  localStorage.setItem('cheats',$('cheattext').value);
+  localStorage.setItem('cheaton',$('cheaton').checked?'1':'0');
+  cheatList=$('cheaton').checked?parseCheats($('cheattext').value):[];
+  $('cheatbox').style.display='none'; $('menu').style.display='flex';
+}
+$('cheattext').value=localStorage.getItem('cheats')||'';
+$('cheaton').checked=localStorage.getItem('cheaton')!=='0';
+cheatList=$('cheaton').checked?parseCheats($('cheattext').value):[];
+let cheatBusy=false;
+setInterval(async()=>{
+  if(!loaded||!ready||cheatBusy||!cheatList.length||WB.isPaused&&WB.isPaused()) return;
+  cheatBusy=true;
+  try{ for(const c of cheatList){
+    const off=await WB._runWasmExport('getWasmBoyOffsetFromGameBoyOffset',[c.addr]);
+    await WB._runWasmExport('poke',[off,c.val]); } }catch(e){}
+  cheatBusy=false;
+},200);
 document.addEventListener('visibilitychange',()=>{ if(document.hidden) window.appPause(); });
 </script></body></html>
